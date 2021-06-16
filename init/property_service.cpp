@@ -1047,7 +1047,9 @@ void property_load_boot_defaults(bool load_debug_prop) {
     }
 
     // Workaround SafetyNet
-    workaround_snet_properties();
+    if (!IsRecoveryMode()) {
+        workaround_snet_properties();
+    }
 }
 
 bool LoadPropertyInfoFromFile(const std::string& filename,
