@@ -874,7 +874,10 @@ static void workaround_snet_properties() {
     // Extra pops
     std::string build_flavor_key = "ro.build.flavor";
     std::string build_flavor_value = android::base::GetProperty(build_flavor_key, "");
-    build_flavor_value = android::base::StringReplace(build_flavor_value, "userdebug", "user", false);
+    size_t userdebug_pos = build_flavor_value.find("userdebug");
+    if (userdebug_pos != std::string::npos) {
+        build_flavor_value.replace(userdebug_pos, strlen("userdebug"), "user");
+    }
     PropertySet(build_flavor_key, build_flavor_value, &error);
 
 #ifdef TARGET_FORCE_BUILD_FINGERPRINT
