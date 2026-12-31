@@ -32,6 +32,7 @@ cc_defaults {
         "-DWORLD_WRITABLE_KMSG=0",
         "-DDUMP_ON_UMOUNT_FAILURE=0",
         "-DSHUTDOWN_ZERO_TIMEOUT=0",
+        "-DWRITE_APPCOMPAT_OVERRIDE_SYSTEM_PROPERTIES",
     ],
     product_variables: {
         debuggable: {

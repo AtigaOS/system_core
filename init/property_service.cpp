@@ -17,18 +17,21 @@
 #include "property_service.h"
 
 #include <android/api-level.h>
+#include <algorithm>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <sstream>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/poll.h>
 #include <sys/select.h>
 #include <sys/types.h>
@@ -96,6 +99,13 @@ static int property_set_fd = -1;
 static int init_socket = -1;
 
 static PropertyInfoAreaFile property_info_area;
+
+#ifdef WRITE_APPCOMPAT_OVERRIDE_SYSTEM_PROPERTIES
+static constexpr char APPCOMPAT_OVERRIDE_PROP_FOLDERNAME[] =
+        "/dev/__properties__/appcompat_override";
+static constexpr char APPCOMPAT_OVERRIDE_PROP_TREE_FILE[] =
+        "/dev/__properties__/appcompat_override/property_info";
+#endif
 
 void CreateSerializedPropertyInfo();
 
@@ -198,7 +208,8 @@ static uint32_t PropertySet(const std::string& name, const std::string& value, s
     prop_info* pi = (prop_info*) __system_property_find(name.c_str());
     if (pi != nullptr) {
         // ro.* properties are actually "write-once", unless the system decides to
-        if (StartsWith(name, "ro.") && !weaken_prop_override_security) {
+        if (StartsWith(name, "ro.") && !StartsWith(name, "ro.appcompat_override.") &&
+            !weaken_prop_override_security) {
             *error = "Read-only property was already set";
             return PROP_ERROR_READ_ONLY_PROPERTY;
         }
@@ -790,58 +801,6 @@ static void load_override_properties() {
     }
 }
 
-static const char *snet_prop_key[] = {
-	"ro.boot.vbmeta.device_state",
-    "ro.boot.verifiedbootstate",
-    "ro.boot.flash.locked",
-    "ro.boot.selinux",
-    "ro.boot.veritymode",
-    "ro.boot.warranty_bit",
-    "ro.warranty_bit",
-    "ro.debuggable",
-    "ro.secure",
-    "ro.build.type",
-    "ro.system.build.type",
-    "ro.system_ext.build.type",
-    "ro.vendor.build.type",
-    "ro.product.build.type",
-    "ro.odm.build.type",
-    "ro.build.keys",
-    "ro.build.tags",
-    "ro.system.build.tags",
-    "ro.vendor.boot.warranty_bit",
-    "ro.vendor.warranty_bit",
-    "vendor.boot.vbmeta.device_state",
-    "vendor.boot.verifiedbootstate",
-    NULL
-};
-
-static const char *snet_prop_value[] = {
-	"locked", // ro.boot.vbmeta.device_state
-    "green", // ro.boot.verifiedbootstate
-    "1", // ro.boot.flash.locked
-    "enforcing", // ro.boot.selinux
-    "enforcing", // ro.boot.veritymode
-    "0", // ro.boot.warranty_bit
-    "0", // ro.warranty_bit
-    "0", // ro.debuggable
-    "1", // ro.secure
-    "user", // ro.build.type
-    "user", // ro.system.build.type
-    "user", // ro.system_ext.build.type
-    "user", // ro.vendor.build.type
-    "user", // ro.product.build.type
-    "user", // ro.odm.build.type
-    "release-keys", // ro.build.keys
-    "release-keys", // ro.build.tags
-    "release-keys", // ro.system.build.tags
-    "0", // ro.vendor.boot.warranty_bit
-    "0", // ro.vendor.warranty_bit
-    "locked", // vendor.boot.vbmeta.device_state
-    "green", // vendor.boot.verifiedbootstate
-    NULL
-};
-
 #ifdef TARGET_FORCE_BUILD_FINGERPRINT
 static const char *build_fingerprint_key[] = {
     "ro.build.fingerprint",
@@ -855,35 +814,107 @@ static const char *build_fingerprint_key[] = {
 };
 #endif
 
+static void OverrideProperty(const std::string& name, const std::string& value) {
+    std::string error;
+    uint32_t res = PropertySet(name, value, &error);
+    if (res != PROP_SUCCESS) {
+        LOG(ERROR) << "Failed to override " << name << " with '" << value << "': " << error
+                   << " (" << res << ")";
+    }
+}
+
+static void SetSafetyNetProps() {
+    static const std::pair<const char*, const char*> props[] = {
+        {"ro.boot.flash.locked", "1"},
+        {"ro.boot.vbmeta.device_state", "locked"},
+        {"ro.boot.vbmeta.hash_alg", "sha256"},
+        {"ro.boot.vbmeta.avb_version", "1.0"},
+        {"ro.boot.vbmeta.invalidate_on_error", "yes"},
+        {"ro.boot.verifiedbootstate", "green"},
+        {"ro.boot.veritymode", "enforcing"},
+        {"ro.boot.warranty_bit", "0"},
+        {"ro.warranty_bit", "0"},
+        {"ro.debuggable", "0"},
+        {"ro.force.debuggable", "0"},
+        {"ro.adb.secure", "1"},
+        {"ro.secure", "1"},
+        {"ro.bootimage.build.type", "user"},
+        {"ro.build.type", "user"},
+        {"ro.build.keys", "release-keys"},
+        {"ro.build.tags", "release-keys"},
+        {"ro.system.build.tags", "release-keys"},
+        {"ro.product.build.type", "user"},
+        {"ro.system_dlkm.build.type", "user"},
+        {"ro.odm.build.type", "user"},
+        {"ro.system.build.type", "user"},
+        {"ro.system_ext.build.type", "user"},
+        {"ro.vendor.build.type", "user"},
+        {"ro.vendor_dlkm.build.type", "user"},
+        {"ro.vendor.boot.warranty_bit", "0"},
+        {"ro.vendor.warranty_bit", "0"},
+        {"vendor.boot.vbmeta.device_state", "locked"},
+        {"vendor.boot.verifiedbootstate", "green"},
+        {"oplusboot.verifiedbootstate", "green"},
+        {"ro.oem_unlock_supported", "0"},
+        {"ro.crypto.state", "encrypted"},
+        {"ro.is_ever_orange", "0"},
+        {"ro.secureboot.devicelock", "1"},
+        {"ro.secureboot.lockstate", "locked"},
+#ifdef SPOOF_FIRST_API_LEVEL_32
+        {"ro.product.first_api_level", "32"},
+#endif
+    };
+
+    for (const auto& entry : props) {
+        OverrideProperty(entry.first, entry.second);
+    }
+}
+
+static void LoadReleaseBuildProperties() {
+    std::string flavor = android::base::GetProperty("ro.build.flavor", "");
+    if (!flavor.empty()) {
+        for (const char* prefix : {"lineage_", "pixelos_"}) {
+            if (StartsWith(flavor, prefix)) {
+                flavor.erase(0, strlen(prefix));
+                break;
+            }
+        }
+        size_t pos = flavor.find("userdebug");
+        if (pos != std::string::npos) {
+            flavor.replace(pos, std::string("userdebug").length(), "user");
+        }
+        OverrideProperty("ro.build.flavor", flavor);
+    }
+
+    std::istringstream display_id(android::base::GetProperty("ro.build.display.id", ""));
+    std::string token;
+    while (display_id >> token) {
+        if (token.find('.') != std::string::npos &&
+            std::any_of(token.begin(), token.end(), ::isdigit)) {
+            OverrideProperty("ro.build.display.id", token);
+            break;
+        }
+    }
+}
+
 static void workaround_snet_properties() {
     std::string build_type = android::base::GetProperty("ro.build.type", "");
 
     // Weaken property override security to set safetynet props
     weaken_prop_override_security = true;
 
-    std::string error;
-
     // Hide all sensitive props if not eng build
     if (build_type != "eng") {
         LOG(INFO) << "snet: Hiding sensitive props";
-        for (int i = 0; snet_prop_key[i]; ++i) {
-            PropertySet(snet_prop_key[i], snet_prop_value[i], &error);
-        }
+        SetSafetyNetProps();
     }
 
-    // Extra pops
-    std::string build_flavor_key = "ro.build.flavor";
-    std::string build_flavor_value = android::base::GetProperty(build_flavor_key, "");
-    size_t userdebug_pos = build_flavor_value.find("userdebug");
-    if (userdebug_pos != std::string::npos) {
-        build_flavor_value.replace(userdebug_pos, strlen("userdebug"), "user");
-    }
-    PropertySet(build_flavor_key, build_flavor_value, &error);
+    LoadReleaseBuildProperties();
 
 #ifdef TARGET_FORCE_BUILD_FINGERPRINT
     // Force build fingerprint if specified
     for (int i = 0; build_fingerprint_key[i]; ++i) {
-        PropertySet(build_fingerprint_key[i], TARGET_FORCE_BUILD_FINGERPRINT, &error);
+        OverrideProperty(build_fingerprint_key[i], TARGET_FORCE_BUILD_FINGERPRINT);
     }
 #endif
 
@@ -1122,6 +1153,15 @@ void CreateSerializedPropertyInfo() {
         PLOG(ERROR) << "Unable to write serialized property infos to file";
     }
     selinux_android_restorecon(kPropertyInfosPath, 0);
+
+#ifdef WRITE_APPCOMPAT_OVERRIDE_SYSTEM_PROPERTIES
+    mkdir(APPCOMPAT_OVERRIDE_PROP_FOLDERNAME, S_IRWXU | S_IXGRP | S_IXOTH);
+    if (!WriteStringToFile(serialized_contexts, APPCOMPAT_OVERRIDE_PROP_TREE_FILE, 0444, 0, 0,
+                           false)) {
+        PLOG(ERROR) << "Unable to write appcompat override property infos to file";
+    }
+    selinux_android_restorecon(APPCOMPAT_OVERRIDE_PROP_TREE_FILE, 0);
+#endif
 }
 
 static void HandleInitSocket() {
